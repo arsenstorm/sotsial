@@ -1,4 +1,9 @@
 export interface BasicMediaOptions {
+  /**
+   * Accessibility alt text for the media. Sent to providers that support it
+   * (Threads, LinkedIn); ignored elsewhere.
+   */
+  alt_text?: string;
   file?: File;
   type: "image" | "video";
   url?: string;
@@ -56,6 +61,36 @@ export interface ThreadsPostContent extends PostContent {
    * The media to be added to the post.
    */
   media?: StandardMediaOptions[] | StandardMediaOptions;
+
+  /**
+   * Additional options for the post.
+   */
+  options?: {
+    /**
+     * A URL to attach as a link preview. Only allowed on text-only posts.
+     */
+    link_attachment?: string;
+
+    /**
+     * The ID of a post to quote.
+     */
+    quote_post_id?: string;
+
+    /**
+     * Who can reply to the post.
+     */
+    reply_control?: "everyone" | "accounts_you_follow" | "mentioned_only";
+
+    /**
+     * The ID of a post to reply to.
+     */
+    reply_to_id?: string;
+
+    /**
+     * A topic tag to attach to the post.
+     */
+    topic_tag?: string;
+  };
 }
 
 // Instagram
@@ -244,6 +279,28 @@ export interface LinkedInPostContent extends PostContent {
    * The media to be added to the post.
    */
   media?: MediaOptions[] | MediaOptions;
+
+  /**
+   * Additional options for the post.
+   */
+  options?: {
+    /**
+     * An article link to share. Mutually exclusive with media.
+     */
+    article?: {
+      description?: string;
+      source: string;
+      title?: string;
+    };
+
+    /**
+     * Who can see the post.
+     *
+     * @default "public"
+     */
+    visibility?: "public" | "connections";
+  };
+
   /**
    * The text of the post.
    *
@@ -253,12 +310,47 @@ export interface LinkedInPostContent extends PostContent {
 }
 
 // Twitter
-// TODO: Implement this
 export interface TwitterPostContent extends PostContent {
   /**
    * The media to be added to the post.
    */
   media?: StandardMediaOptions[] | StandardMediaOptions;
+
+  /**
+   * Additional options for the post.
+   */
+  options?: {
+    /**
+     * A poll to attach to the post. Mutually exclusive with media.
+     */
+    poll?: {
+      /**
+       * How long the poll runs for, in minutes (5 - 10080).
+       */
+      duration_minutes: number;
+
+      /**
+       * The poll choices (2 - 4).
+       */
+      options: string[];
+    };
+
+    /**
+     * The ID of a post to quote.
+     */
+    quote_tweet_id?: string;
+
+    /**
+     * Who can reply to the post. Defaults to everyone.
+     */
+    reply_settings?: "following" | "mentionedUsers" | "subscribers";
+
+    /**
+     * The ID of a post to reply to.
+     */
+    reply_to_tweet_id?: string;
+  };
+
   /**
    * The text of the post.
    */
@@ -327,6 +419,14 @@ export interface YouTubePostContent extends PostContent {
      * Whether to notify subscribers of the upload.
      */
     notify_subscribers?: boolean;
+
+    /**
+     * A date and time to schedule the video to go public at.
+     *
+     * @note YouTube requires scheduled videos to be private until then, so
+     * `privacy` is forced to "private" when this is set.
+     */
+    publish_at?: Date;
   };
   /**
    * The title of the video.

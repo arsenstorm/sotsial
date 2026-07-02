@@ -79,7 +79,14 @@ export interface FacebookPage {
 /**
  * LinkedIn configuration
  */
-export interface LinkedInConfig extends ProviderConfig {}
+export interface LinkedInConfig extends ProviderConfig {
+  /**
+   * The LinkedIn-Version header value (YYYYMM) for versioned REST calls.
+   *
+   * @default "202506"
+   */
+  version?: string;
+}
 
 /**
  * Twitter configuration

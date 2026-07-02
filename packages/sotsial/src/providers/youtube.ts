@@ -3,6 +3,7 @@
 // Google
 import { Google } from "@/providers/google";
 import type { Account } from "@/types/auth";
+import type { ErrorResponse } from "@/types/error";
 import type { GoogleConfig } from "@/types/providers";
 import type { PublishProps } from "@/types/publish";
 import type { Response } from "@/types/response";
@@ -16,8 +17,25 @@ interface VideoMetadata {
   };
   status: {
     privacyStatus: string;
+    publishAt?: string;
     selfDeclaredMadeForKids: boolean;
   };
+}
+
+function validateYouTubePost(
+  post: PublishProps<"youtube">["post"]
+): ErrorResponse | null {
+  if (
+    post.options?.publish_at &&
+    new Date(post.options.publish_at).getTime() <= Date.now()
+  ) {
+    return {
+      message: "publish_at must be in the future",
+      hint: "YouTube rejects scheduled publish times that are in the past.",
+    };
+  }
+
+  return null;
 }
 
 function applyShortsMetadata(metadata: VideoMetadata): VideoMetadata {
@@ -60,6 +78,13 @@ function buildVideoMetadata(
     status: {
       privacyStatus: post.privacy ?? "public",
       selfDeclaredMadeForKids: post.options?.made_for_kids ?? false,
+      // Scheduled videos must stay private until the publish time
+      ...(post.options?.publish_at
+        ? {
+            privacyStatus: "private",
+            publishAt: new Date(post.options.publish_at).toISOString(),
+          }
+        : {}),
     },
   };
 
@@ -143,6 +168,11 @@ export class YouTube extends Google {
       throw new Error("No account connected");
     }
 
+    const validationError = validateYouTubePost(post);
+    if (validationError) {
+      return { data: null, error: validationError };
+    }
+
     try {
       const { url } = selectVideoMedia(post);
 
@@ -167,15 +197,22 @@ export class YouTube extends Google {
         account_id: string;
       }[] = [];
 
+      const uploadUrl = new URL(
+        "https://www.googleapis.com/upload/youtube/v3/videos"
+      );
+      uploadUrl.searchParams.set("uploadType", "multipart");
+      uploadUrl.searchParams.set("part", "snippet,status");
+      uploadUrl.searchParams.set(
+        "notifySubscribers",
+        String(post.options?.notify_subscribers ?? true)
+      );
+
       for (const account of this.accounts) {
-        const uploadResponse = await fetch(
-          "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status",
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${account.access_token}` },
-            body: formData,
-          }
-        );
+        const uploadResponse = await fetch(uploadUrl, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${account.access_token}` },
+          body: formData,
+        });
 
         if (!uploadResponse.ok) {
           const errorData = await uploadResponse.json();
