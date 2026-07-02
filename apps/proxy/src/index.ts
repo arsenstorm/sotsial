@@ -39,15 +39,8 @@ const PAYLOAD_VERSION = "v1";
 
 const encoder = new TextEncoder();
 
-const IPV6_UNIQUE_LOCAL_FC = /^fc[0-9a-f]{2}:/;
-const IPV6_UNIQUE_LOCAL_FD = /^fd[0-9a-f]{2}:/;
-const IPV6_LINK_LOCAL = /^fe[89ab][0-9a-f]:/;
-// Matches an embedded IPv4 tail on IPv4-mapped (::ffff:a.b.c.d) and
-// IPv4-compatible (::a.b.c.d) IPv6 forms, plus NAT64 (64:ff9b::a.b.c.d).
-// The leading `:` prevents matching against random hostnames that happen to
-// end with something that looks like an IPv4 address — only runs after the
-// URL parser has produced a hostname, but still worth being explicit.
-const IPV6_EMBEDDED_IPV4 = /:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/;
+const IPV6_HEX_GROUP = /^[0-9a-f]{1,4}$/;
+const TRAILING_DOTS = /\.+$/;
 
 const hexToBytes = (hex: string): Uint8Array | null => {
   if (hex.length === 0 || hex.length % 2 !== 0) {
@@ -98,39 +91,90 @@ const isPrivateIPv4 = (host: string): boolean => {
   if (a === 169 && b === 254) {
     return true;
   }
+  // CGNAT 100.64.0.0/10 — used for cloud-internal services.
+  if (a === 100 && b >= 64 && b <= 127) {
+    return true;
+  }
   if (a === 0) {
     return true;
   }
   return false;
 };
 
-const isPrivateIPv6 = (host: string): boolean => {
-  // Literal IPv6 URL hostnames come wrapped in brackets; URL parser strips them.
-  const normalized = host.toLowerCase();
-  if (normalized === "::1" || normalized === "::") {
+// Expand a canonical IPv6 address (hex groups, optional `::`) into its eight
+// 16-bit groups. The URL parser has already canonicalized the address — no
+// embedded dotted-quads, lowercase hex — so that's the only shape handled.
+const expandIPv6 = (addr: string): number[] | null => {
+  const halves = addr.split("::");
+  if (halves.length > 2) {
+    return null;
+  }
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0 || (halves.length === 1 && missing !== 0)) {
+    return null;
+  }
+  const parts = [...head, ...new Array(missing).fill("0"), ...tail];
+  const groups: number[] = [];
+  for (const part of parts) {
+    if (!IPV6_HEX_GROUP.test(part)) {
+      return null;
+    }
+    groups.push(Number.parseInt(part, 16));
+  }
+  return groups;
+};
+
+// `addr` is the hostname with the surrounding brackets already removed.
+const isPrivateIPv6 = (addr: string): boolean => {
+  const groups = expandIPv6(addr.toLowerCase());
+  if (!groups) {
+    // Bracketed hostname that isn't parseable IPv6 — fail closed.
+    return true;
+  }
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const leadingZeros = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  // Unspecified :: and loopback ::1.
+  if (leadingZeros && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
     return true;
   }
   // Unique local fc00::/7 and link-local fe80::/10.
-  if (
-    IPV6_UNIQUE_LOCAL_FC.test(normalized) ||
-    IPV6_UNIQUE_LOCAL_FD.test(normalized)
-  ) {
+  if (g0 >= 0xfc_00 && g0 <= 0xfd_ff) {
     return true;
   }
-  if (IPV6_LINK_LOCAL.test(normalized)) {
+  if (g0 >= 0xfe_80 && g0 <= 0xfe_bf) {
     return true;
   }
   // IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), and NAT64
-  // (64:ff9b::a.b.c.d) all embed an IPv4 tail. If that tail points into a
-  // private range, treat the whole address as private.
-  const embedded = normalized.match(IPV6_EMBEDDED_IPV4);
-  if (embedded && isPrivateIPv4(embedded[1] as string)) {
-    return true;
+  // (64:ff9b::a.b.c.d) all embed an IPv4 tail in the last two groups. If that
+  // tail points into a private range, treat the whole address as private.
+  const embedsIPv4 =
+    (leadingZeros && (g5 === 0xff_ff || g5 === 0)) ||
+    (g0 === 0x64 &&
+      g1 === 0xff_9b &&
+      g2 === 0 &&
+      g3 === 0 &&
+      g4 === 0 &&
+      g5 === 0);
+  if (embedsIPv4) {
+    // biome-ignore lint/suspicious/noBitwiseOperators: splitting 16-bit groups into IPv4 octets
+    const ipv4 = `${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}`;
+    return isPrivateIPv4(ipv4);
   }
   return false;
 };
 
-const parseSafeTargetUrl = (raw: string): URL | null => {
+export const parseSafeTargetUrl = (raw: string): URL | null => {
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -148,14 +192,21 @@ const parseSafeTargetUrl = (raw: string): URL | null => {
     return null;
   }
 
-  const host = parsed.hostname.toLowerCase();
+  // Strip trailing dots: `https://localhost./` resolves like `localhost` but
+  // would slip past every hostname check below.
+  const host = parsed.hostname.toLowerCase().replace(TRAILING_DOTS, "");
   if (host.length === 0 || PRIVATE_HOSTNAMES.has(host)) {
     return null;
   }
   if (host.endsWith(".localhost") || host.endsWith(".internal")) {
     return null;
   }
-  if (isPrivateIPv4(host) || isPrivateIPv6(host)) {
+  // Literal IPv6 hostnames keep their brackets in URL.hostname.
+  if (host.startsWith("[") && host.endsWith("]")) {
+    if (isPrivateIPv6(host.slice(1, -1))) {
+      return null;
+    }
+  } else if (isPrivateIPv4(host)) {
     return null;
   }
 
@@ -195,6 +246,10 @@ const buildResponseHeaders = (
     cacheable ? `public, max-age=${CACHE_TTL_SECONDS}` : "no-store"
   );
   headers.set("X-Content-Type-Options", "nosniff");
+  // Signed URLs can point at arbitrary user-supplied content; sandbox stops
+  // scripts running under the proxy's sotsial.com subdomain when navigated
+  // to directly. Doesn't affect <img>/<video> embedding or API fetchers.
+  headers.set("Content-Security-Policy", "sandbox");
   return headers;
 };
 
