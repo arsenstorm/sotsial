@@ -157,9 +157,9 @@ export class TikTok extends Provider<TikTokConfig, Account> {
         };
       }
 
-      // ponytail: TikTok has no scope introspection endpoint, so a token
-      // liveness check is the strongest validation available. Scopes are
-      // echoed back from the request.
+      // TikTok has no scope introspection endpoint, so a token liveness
+      // check is the strongest validation available. Scopes are echoed back
+      // from the request.
       return {
         data: {
           scopes: scopes ?? this.config.scopes ?? [],

@@ -21,7 +21,7 @@ import type {
   RefreshAccessTokenResponse,
 } from "@/types/token";
 // Security
-import { fetchMediaBytes, toMediaArray } from "@/utils/media";
+import { openMediaStream, toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
 
 interface MediaItem {
@@ -515,12 +515,12 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
     }
 
     const { value } = await initResponse.json();
-    const { bytes } = await fetchMediaBytes(media);
+    const stream = await openMediaStream(media);
 
     const uploadResponse = await fetch(value.uploadUrl, {
       method: "PUT",
       headers: { Authorization: `Bearer ${account.access_token}` },
-      body: bytes,
+      body: await stream.read(stream.size),
     });
 
     if (!uploadResponse.ok) {
@@ -538,7 +538,8 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
     account: Account,
     media: MediaItem
   ): Promise<string> {
-    const { bytes } = await fetchMediaBytes(media);
+    // Stream the media so only one chunk is held in memory at a time
+    const stream = await openMediaStream(media);
 
     const initResponse = await fetch(
       `${REST_BASE}/videos?action=initializeUpload`,
@@ -548,7 +549,7 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
         body: JSON.stringify({
           initializeUploadRequest: {
             owner: `urn:li:person:${account.id}`,
-            fileSizeBytes: bytes.byteLength,
+            fileSizeBytes: stream.size,
           },
         }),
       }
@@ -564,10 +565,11 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
     const { value } = await initResponse.json();
     const uploadedPartIds: string[] = [];
 
+    // uploadInstructions are contiguous ascending byte ranges, so
+    // sequential reads line up with them exactly
     for (const instruction of value.uploadInstructions ?? []) {
-      const chunk = bytes.slice(
-        instruction.firstByte,
-        instruction.lastByte + 1
+      const chunk = await stream.read(
+        instruction.lastByte - instruction.firstByte + 1
       );
 
       const uploadResponse = await fetch(instruction.uploadUrl, {
@@ -655,8 +657,8 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
         return;
       }
     }
-    // ponytail: still processing after 5 minutes - proceed and let the post
-    // call surface an error if the video genuinely is not ready.
+    // Still processing after 5 minutes - proceed and let the post call
+    // surface an error if the video genuinely is not ready.
   }
 }
 

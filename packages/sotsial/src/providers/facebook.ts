@@ -592,9 +592,9 @@ export class Facebook extends Provider<FacebookConfig, Account> {
         return;
       }
     }
-    // ponytail: still processing after 5 minutes - Facebook publishes
-    // asynchronously, so treat the timeout as success rather than failing a
-    // reel that will likely go live.
+    // Still processing after 5 minutes - Facebook publishes asynchronously,
+    // so treat the timeout as success rather than failing a reel that will
+    // likely go live.
   }
 
   /**

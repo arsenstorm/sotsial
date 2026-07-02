@@ -1,0 +1,100 @@
+name: Bug report
+description: Report something broken, regressed, or different from documented behaviour.
+title: "[bug]: "
+labels: ["bug", "triage"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug. Please fill in every section.
+
+        For security issues, **do not open a public issue or pull request.** Follow `SECURITY.md` instead.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences describing the bug.
+      placeholder: "When I do X, I expect Y, but Z happens instead."
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit SHA
+      description: The `sotsial` package version or the commit you are running.
+      placeholder: "0.3.4 or abc1234"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      description: Which part of Sotsial appears to be affected?
+      options:
+        - Facebook provider
+        - Instagram provider
+        - Threads provider
+        - TikTok provider
+        - Twitter (X) provider
+        - LinkedIn provider
+        - YouTube / Google provider
+        - OAuth flow (grant / exchange / refresh / validate)
+        - Publishing / media uploads
+        - Types / package exports
+        - Documentation
+        - CI / repository tooling
+        - Other / not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal reproducible steps. Include code, inputs, or the post payload (with tokens redacted).
+      placeholder: |
+        1. Install `sotsial@...`
+        2. Call `...`
+        3. Observe `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include logs, stack traces, or API error responses. Redact access tokens and secrets before posting.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, runtime (Bun/Node version, serverless platform), and anything else relevant.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: Prerequisites
+      options:
+        - label: I have searched existing issues and confirmed this is not a duplicate.
+          required: true
+        - label: I am not reporting a security vulnerability or proposed vulnerability fix.
+          required: true
+        - label: I have redacted all access tokens, client secrets, and personal data.
+          required: true

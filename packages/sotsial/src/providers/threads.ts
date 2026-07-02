@@ -101,8 +101,8 @@ export class Threads extends Provider<ThreadsConfig, Account> {
         };
       }
 
-      // ponytail: Threads does not support token introspection (debug_token
-      // fails for Threads tokens), so a liveness check is the strongest
+      // Threads does not support token introspection (debug_token fails
+      // for Threads tokens), so a liveness check is the strongest
       // validation available. Scopes are echoed back from the request.
       return {
         data: {

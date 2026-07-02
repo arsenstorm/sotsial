@@ -21,7 +21,7 @@ import type {
 } from "@/types/token";
 
 // Security
-import { fetchMediaBytes, toMediaArray } from "@/utils/media";
+import { openMediaStream, toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
 
 interface MediaItem {
@@ -119,9 +119,9 @@ export class Twitter extends Provider<TwitterConfig, Account> {
         };
       }
 
-      // ponytail: X has no token introspection endpoint, so a liveness check
-      // is the strongest validation available. Scopes are echoed back from
-      // the request.
+      // X has no token introspection endpoint, so a liveness check is the
+      // strongest validation available. Scopes are echoed back from the
+      // request.
       return {
         data: {
           scopes: scopes ?? this.config.scopes ?? [],
@@ -425,7 +425,8 @@ export class Twitter extends Provider<TwitterConfig, Account> {
     account: Account,
     media: MediaItem
   ): Promise<string> {
-    const { bytes, contentType } = await fetchMediaBytes(media);
+    // Stream the media so only one chunk is held in memory at a time
+    const stream = await openMediaStream(media);
 
     const initResponse = await fetch(`${API_BASE}/media/upload/initialize`, {
       method: "POST",
@@ -434,8 +435,8 @@ export class Twitter extends Provider<TwitterConfig, Account> {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        media_type: contentType,
-        total_bytes: bytes.byteLength,
+        media_type: stream.contentType,
+        total_bytes: stream.size,
         media_category: media.type === "video" ? "tweet_video" : "tweet_image",
       }),
     });
@@ -450,18 +451,15 @@ export class Twitter extends Provider<TwitterConfig, Account> {
     const initResult = await initResponse.json();
     const mediaId: string = initResult.data.id;
 
-    for (
-      let segmentIndex = 0;
-      segmentIndex * MEDIA_CHUNK_SIZE < bytes.byteLength;
-      segmentIndex++
-    ) {
-      const chunk = bytes.slice(
-        segmentIndex * MEDIA_CHUNK_SIZE,
-        (segmentIndex + 1) * MEDIA_CHUNK_SIZE
-      );
+    for (let segmentIndex = 0; ; segmentIndex++) {
+      const chunk = await stream.read(MEDIA_CHUNK_SIZE);
+
+      if (chunk.byteLength === 0) {
+        break;
+      }
 
       const form = new FormData();
-      form.append("media", new Blob([chunk], { type: contentType }));
+      form.append("media", new Blob([chunk], { type: stream.contentType }));
       form.append("segment_index", String(segmentIndex));
 
       const appendResponse = await fetch(
