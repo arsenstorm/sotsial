@@ -86,6 +86,17 @@ export interface TikTokPostContent extends PostContent {
    */
   options: {
     /**
+     * Whether TikTok should automatically add music to a photo post.
+     */
+    auto_add_music?: boolean;
+
+    /**
+     * Whether the content is AI-generated. TikTok requires AI-generated
+     * content to be labelled as such.
+     */
+    is_aigc?: boolean;
+
+    /**
      * Additional safety settings for the post.
      */
     safety?: {
@@ -111,6 +122,11 @@ export interface TikTokPostContent extends PostContent {
      * @required - TikTok requires you to set promotion settings
      */
     promotion: TikTokPromotion;
+
+    /**
+     * The frame (in milliseconds) of the video to use as the cover image.
+     */
+    video_cover_timestamp_ms?: number;
   };
 
   /**

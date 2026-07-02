@@ -16,4 +16,9 @@ export interface RefreshAccessTokenResponse
   extends Readonly<{
     token: string;
     expires_in: number;
+    /**
+     * Some providers (e.g. TikTok) rotate the refresh token on refresh.
+     * When present, replace the stored refresh token with this value.
+     */
+    refresh_token?: string;
   }> {}
