@@ -206,11 +206,10 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
     // TODO: Implement this
 
     return Promise.resolve({
-      data: {
-        token: "",
-        expires_in: 0,
+      data: null,
+      error: {
+        message: "LinkedIn token refresh is not implemented",
       },
-      error: null,
     });
   }
 
@@ -221,7 +220,7 @@ export class LinkedIn extends Provider<LinkedInConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  publish(_props: Omit<PublishProps<"linkedin">, "account">): Promise<
+  publish(_props: PublishProps<"linkedin">): Promise<
     Response<
       | {
           success: boolean;

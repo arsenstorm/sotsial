@@ -129,7 +129,7 @@ export class YouTube extends Google {
    *
    * @returns The response from the publish request
    */
-  async publish({ post }: Omit<PublishProps<"youtube">, "account">): Promise<
+  async publish({ post }: PublishProps<"youtube">): Promise<
     Response<
       | {
           success: boolean;
@@ -139,8 +139,8 @@ export class YouTube extends Google {
       | null
     >
   > {
-    if (!this.accounts) {
-      throw new Error("YouTube accounts not found");
+    if (this.accounts.length === 0) {
+      throw new Error("No account connected");
     }
 
     try {

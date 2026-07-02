@@ -21,6 +21,7 @@ import type {
 } from "@/types/token";
 
 // Security
+import { toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
 
 // Helper types for the Facebook provider
@@ -34,16 +35,6 @@ type PublishResult = {
   post_id: string;
   account_id: string;
 } | null;
-
-function toMediaArray<T>(media: T | T[] | undefined): T[] {
-  if (Array.isArray(media)) {
-    return media;
-  }
-  if (media) {
-    return [media];
-  }
-  return [];
-}
 
 export class Facebook extends Provider<FacebookConfig, Account> {
   private readonly version: "v21.0" | "v22.0";
@@ -121,15 +112,22 @@ export class Facebook extends Provider<FacebookConfig, Account> {
 
     const granted_scopes = body?.data?.scopes;
 
-    if (
-      granted_scopes &&
-      !scopes.every((required) => granted_scopes?.includes(required))
-    ) {
+    if (!granted_scopes) {
+      return {
+        data: null,
+        error: {
+          message: "Failed to validate access token",
+          hint: "The token debug endpoint did not return any scopes.",
+        },
+      };
+    }
+
+    if (!scopes.every((required) => granted_scopes.includes(required))) {
       return {
         data: null,
         error: {
           message: `Invalid scope(s). Missing: ${scopes
-            .filter((required) => !granted_scopes?.includes(required))
+            .filter((required) => !granted_scopes.includes(required))
             .join(", ")}`,
           hint: "The necessary permissions are not set for this connection.",
         },
@@ -188,7 +186,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
       const { access_token } = await accessTokenResponse.json();
 
       const pagesResponse = await fetch(
-        `${baseUrl}/me/accounts?fields=id,access_token,name,picture,page_token`,
+        `${baseUrl}/me/accounts?fields=id,access_token,name,picture,username`,
         {
           headers: { Authorization: `Bearer ${access_token}` },
         }
@@ -209,7 +207,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
           expiry: timestamp(90 * 24 * 60 * 60),
           details: {
             name: page.name,
-            username: page.page_token, // This is actually the username of the page
+            username: page.username ?? null,
             avatar_url: page.picture.data.url,
           },
         })),
@@ -239,11 +237,10 @@ export class Facebook extends Provider<FacebookConfig, Account> {
     _props: Omit<RefreshAccessTokenProps, "client_id" | "client_secret">
   ): Promise<Response<RefreshAccessTokenResponse | null>> {
     return Promise.resolve({
-      data: {
-        token: "",
-        expires_in: 0,
+      data: null,
+      error: {
+        message: "Facebook token refresh is not implemented",
       },
-      error: null,
     });
   }
 
@@ -254,7 +251,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  async publish({ post }: Omit<PublishProps<"facebook">, "account">): Promise<
+  async publish({ post }: PublishProps<"facebook">): Promise<
     Response<
       | {
           success: boolean;
@@ -264,7 +261,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
       | null
     >
   > {
-    if (!this.accounts) {
+    if (this.accounts.length === 0) {
       throw new Error("No account connected");
     }
 

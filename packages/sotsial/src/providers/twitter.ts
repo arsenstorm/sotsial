@@ -210,11 +210,10 @@ export class Twitter extends Provider<TwitterConfig, Account> {
     // TODO: Implement this
 
     return Promise.resolve({
-      data: {
-        token: "",
-        expires_in: 0,
+      data: null,
+      error: {
+        message: "Twitter token refresh is not implemented",
       },
-      error: null,
     });
   }
 
@@ -225,7 +224,7 @@ export class Twitter extends Provider<TwitterConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  publish(_props: Omit<PublishProps<"twitter">, "account">): Promise<
+  publish(_props: PublishProps<"twitter">): Promise<
     Response<
       | {
           success: boolean;

@@ -62,7 +62,7 @@ export interface FacebookConfig extends ProviderConfig {
 export interface FacebookPage {
   data: {
     id: string;
-    page_token: string;
+    username?: string;
     name: string;
     picture: {
       data: {

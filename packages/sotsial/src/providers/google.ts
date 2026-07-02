@@ -201,11 +201,10 @@ export class Google extends Provider<GoogleConfig, Account> {
     // TODO: Implement this
 
     return Promise.resolve({
-      data: {
-        token: "",
-        expires_in: 0,
+      data: null,
+      error: {
+        message: "Google token refresh is not implemented",
       },
-      error: null,
     });
   }
 
@@ -216,7 +215,7 @@ export class Google extends Provider<GoogleConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  publish(_props: Omit<PublishProps<"google">, "account">): Promise<
+  publish(_props: PublishProps<"google" | "youtube">): Promise<
     Response<
       | {
           success: boolean;

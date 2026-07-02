@@ -14,7 +14,6 @@ import type {
 import type { ErrorResponse } from "@/types/error";
 import type { ThreadsConfig } from "@/types/providers";
 import type { PublishProps } from "@/types/publish";
-import type { StandardMediaOptions } from "@/types/publish/posts";
 import type { Response } from "@/types/response";
 import type {
   RefreshAccessTokenProps,
@@ -22,19 +21,8 @@ import type {
 } from "@/types/token";
 
 // Security
+import { toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
-
-function toMediaArray(
-  media: StandardMediaOptions | StandardMediaOptions[] | undefined
-): StandardMediaOptions[] {
-  if (Array.isArray(media)) {
-    return media;
-  }
-  if (media) {
-    return [media];
-  }
-  return [];
-}
 
 interface PublishContainerSuccess {
   account_id: string;
@@ -263,19 +251,23 @@ export class Threads extends Provider<ThreadsConfig, Account> {
     url.searchParams.set("grant_type", "th_refresh_token");
     url.searchParams.set("access_token", token);
 
-    await fetch(url, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-    });
+    const response = await fetch(url);
 
-    // TODO: Implement this
+    if (!response.ok) {
+      return {
+        data: null,
+        error: {
+          message: "Failed to refresh Threads access token",
+        },
+      };
+    }
+
+    const data = await response.json();
 
     return {
       data: {
-        token: "",
-        expires_in: 0,
+        token: data.access_token,
+        expires_in: data.expires_in,
       },
       error: null,
     };
@@ -288,7 +280,7 @@ export class Threads extends Provider<ThreadsConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  async publish({ post }: Omit<PublishProps<"threads">, "account">): Promise<
+  async publish({ post }: PublishProps<"threads">): Promise<
     Response<
       | {
           success: boolean;
@@ -298,7 +290,7 @@ export class Threads extends Provider<ThreadsConfig, Account> {
       | null
     >
   > {
-    if (!this.accounts) {
+    if (this.accounts.length === 0) {
       throw new Error("No account connected");
     }
 
@@ -480,7 +472,7 @@ export class Threads extends Provider<ThreadsConfig, Account> {
       };
     }
 
-    const mediaArray = Array.isArray(post.media) ? post.media : [post.media];
+    const mediaArray = toMediaArray(post.media);
 
     if (mediaArray.length > 20) {
       return {

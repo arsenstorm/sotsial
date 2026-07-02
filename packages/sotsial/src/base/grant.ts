@@ -41,22 +41,17 @@ export async function baseGrant({
     url.searchParams.set(key, value);
   }
 
-  const { data: tokens, error: generateError } = await generate();
+  const csrf_token = generate();
 
-  if (generateError) {
-    throw new Error(generateError.message);
-  }
+  // The state param must never contain the PKCE verifier (csrf_token) —
+  // it travels in the authorization URL and the OAuth redirect. We use the
+  // S256 challenge, which is safe to expose and lets consumers verify the
+  // returned state by recomputing the hash of their stored csrf_token.
+  const challenge = await generateCodeChallenge({ code: csrf_token });
 
-  if (!tokens?.plain) {
-    throw new Error("CSRF token generation failed.");
-  }
+  url.searchParams.set("state", challenge);
 
   if (!noChallenge) {
-    const challenge = await generateCodeChallenge({
-      code: tokens.plain,
-    });
-
-    url.searchParams.set("state", tokens.plain);
     url.searchParams.set("code_challenge", challenge);
     url.searchParams.set("code_challenge_method", "S256");
   }
@@ -64,7 +59,7 @@ export async function baseGrant({
   return {
     data: {
       url: url.toString(),
-      csrf_token: tokens.plain,
+      csrf_token,
     },
     error: null,
   };

@@ -31,7 +31,7 @@ export class Provider<
   },
 > {
   config: Config;
-  accounts?: ProviderAccount[];
+  accounts: ProviderAccount[];
 
   constructor({
     config,
@@ -63,9 +63,9 @@ export class Provider<
   }): Response<{ valid: boolean } | null> {
     const scopes = this.config.scopes ?? [];
 
-    const valid =
-      scopes.length === scopesReceived.length &&
-      scopes.every((scope) => scopesReceived.includes(scope));
+    // Providers may grant extra scopes (e.g. openid); only require that
+    // every requested scope is present.
+    const valid = scopes.every((scope) => scopesReceived.includes(scope));
 
     if (!valid) {
       return {
@@ -108,7 +108,6 @@ export class Provider<
     readonly noChallenge?: boolean;
   }): Promise<Response<GrantResponse | null>> {
     if (!this.config.redirectUri) {
-      console.warn(this.config);
       return Promise.reject(new Error("Redirect URI is required"));
     }
 
@@ -137,7 +136,7 @@ export class Provider<
   }: Omit<ValidateProps, "client_id" | "client_secret">): Promise<
     Response<ValidateResponse | null>
   > {
-    const account = this.accounts?.[0];
+    const account = this.accounts[0];
 
     const scopes = requestedScopes?.length
       ? requestedScopes
