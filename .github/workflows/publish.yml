@@ -1,152 +1,93 @@
-name: Publish to NPM
+name: Publish
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - packages/sotsial/**
+
+permissions: read-all
 
 jobs:
   publish:
+    name: Publish npm package
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
-      contents: write
+      contents: write # gh release create
+      id-token: write # npm provenance OIDC
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 2
-          fetch-tags: true
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: "lts/*"
-          registry-url: "https://registry.npmjs.org"
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Set up npm registry
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          bun-version: latest
-          
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
       - name: Install dependencies
-        working-directory: packages/sotsial
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Check version change
-        id: check_version
-        working-directory: packages/sotsial
+        id: version
         run: |
-          # Store current commit hash
-          CURRENT_COMMIT=$(git rev-parse HEAD)
-          
-          # Get current version
-          CURRENT_VERSION=$(bun run pkg-version)
-          
-          # Get previous version from the last commit
-          git checkout HEAD~1
-          PREVIOUS_VERSION=$(bun run pkg-version)
-          
-          # Return to original commit explicitly
-          git checkout $CURRENT_COMMIT
-          
-          # Compare versions
-          if [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]; then
-            echo "Version has changed from $PREVIOUS_VERSION to $CURRENT_VERSION"
-            echo "should_publish=true" >> $GITHUB_OUTPUT
+          CURRENT=$(node -p "require('./packages/sotsial/package.json').version")
+          PREVIOUS=$(git show HEAD~1:packages/sotsial/package.json 2>/dev/null | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version" 2>/dev/null || echo "")
+
+          if [ "$CURRENT" != "$PREVIOUS" ]; then
+            echo "Version changed: $PREVIOUS -> $CURRENT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=$CURRENT" >> "$GITHUB_OUTPUT"
           else
-            echo "Version has not changed ($CURRENT_VERSION)"
-            echo "should_publish=false" >> $GITHUB_OUTPUT
+            echo "Version unchanged ($CURRENT)"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish to NPM
-        if: steps.check_version.outputs.should_publish == 'true'
+      - name: Typecheck
+        if: steps.version.outputs.publish == 'true'
+        working-directory: packages/sotsial
+        run: bun x tsc --noEmit
+
+      - name: Test
+        if: steps.version.outputs.publish == 'true'
+        working-directory: packages/sotsial
+        run: bun test
+
+      - name: Build
+        if: steps.version.outputs.publish == 'true'
+        working-directory: packages/sotsial
+        run: bun run bundle
+
+      - name: Publish to npm
+        if: steps.version.outputs.publish == 'true'
         working-directory: packages/sotsial
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Create .npmrc file
-          echo "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > .npmrc
-          
-          # Get version from package.json
-          TAG=$(bun run pkg-version)
-          
-          # Check if it's a beta version
-          if [[ $TAG =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
-            echo "Publishing beta version $TAG"
-            bunx npm publish --provenance --tag beta
-          else
-            echo "Publishing production version $TAG"
-            bunx npm publish --provenance --tag latest
-          fi
-          
-          # Clean up .npmrc file
-          rm .npmrc
+          VERSION="${{ steps.version.outputs.version }}"
 
-      - name: Create GitHub Release
-        if: steps.check_version.outputs.should_publish == 'true'
-        working-directory: packages/sotsial
+          if [[ "$VERSION" == *-beta.* ]]; then
+            npm publish --provenance --access public --tag beta
+          else
+            npm publish --provenance --access public --tag latest
+          fi
+
+      - name: Create GitHub release
+        if: steps.version.outputs.publish == 'true'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Fetch all tags to ensure we have the history
-          git fetch --tags --force
-          
-          # Debug: List all available tags
-          echo "Available tags:"
-          git tag -l | sort -V
-          
-          # Get version from package.json
-          TAG=$(bun run pkg-version)
-          
-          # Get the repository URL from package.json
-          REPO_URL=$(node -p "require('./package.json').repository?.url ?? ''")
-          REPO_NAME=$(echo $REPO_URL | sed -n 's/.*github.com\/\(.*\)\.git/\1/p')
-          
-          # If repo name couldn't be extracted, try to derive from GitHub context
-          if [ -z "$REPO_NAME" ]; then
-            REPO_NAME="${GITHUB_REPOSITORY}"
-          fi
-          
-          # Check if current tag is a beta
-          IS_CURRENT_BETA=false
-          if [[ $TAG =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
-            IS_CURRENT_BETA=true
-          fi
-          
-          # Get the base version without beta suffix for comparison
-          BASE_VERSION=$(echo $TAG | sed -E 's/-beta\.[0-9]+$//')
-          
-          # Extract the previous git tag for comparison
-          if [ "$IS_CURRENT_BETA" = true ]; then
-            PREV_TAG=$(git tag --sort=-v:refname | grep -v "v$TAG" | head -n 1 || echo "")
+          VERSION="${{ steps.version.outputs.version }}"
+
+          if [[ "$VERSION" == *-beta.* ]]; then
+            gh release create "v$VERSION" --title "v$VERSION" --generate-notes --prerelease
           else
-            PREV_TAG=$(git tag --sort=-v:refname | grep -v -- "-beta" | grep -v "v$BASE_VERSION" | head -n 1 || echo "")
-          fi
-          
-          echo "Current version: v$TAG"
-          echo "Previous version found: $PREV_TAG"
-          
-          # Create comparison link if previous tag exists
-          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG" ]; then
-            COMPARISON_LINK="https://github.com/${REPO_NAME}/compare/${PREV_TAG}...v${TAG}"
-            RELEASE_NOTES="## [${PREV_TAG}...v${TAG}](${COMPARISON_LINK})"
-          else
-            RELEASE_NOTES="Initial release"
-          fi
-          
-          # Set release title
-          RELEASE_TITLE="v$TAG"
-          
-          # Check if it's a beta version to set prerelease flag
-          if [[ $TAG =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
-            echo "Creating GitHub beta release $TAG"
-            gh release create "v$TAG" \
-              --title "$RELEASE_TITLE" \
-              --notes "$RELEASE_NOTES" \
-              --prerelease
-          else
-            echo "Creating GitHub production release $TAG"
-            gh release create "v$TAG" \
-              --title "$RELEASE_TITLE" \
-              --notes "$RELEASE_NOTES"
+            gh release create "v$VERSION" --title "v$VERSION" --generate-notes
           fi

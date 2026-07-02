@@ -21,6 +21,7 @@ import type {
 } from "@/types/token";
 
 // Security
+import { toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
 
 // Helper types for the Facebook provider
@@ -35,15 +36,11 @@ type PublishResult = {
   account_id: string;
 } | null;
 
-function toMediaArray<T>(media: T | T[] | undefined): T[] {
-  if (Array.isArray(media)) {
-    return media;
-  }
-  if (media) {
-    return [media];
-  }
-  return [];
-}
+// Facebook rejects scheduled_publish_time outside 10 minutes - 30 days
+const SCHEDULE_MIN_MS = 10 * 60 * 1000;
+const SCHEDULE_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+const REEL_POLL_MAX_ATTEMPTS = 30;
+const REEL_POLL_INTERVAL_MS = 10_000;
 
 export class Facebook extends Provider<FacebookConfig, Account> {
   private readonly version: "v21.0" | "v22.0";
@@ -121,24 +118,35 @@ export class Facebook extends Provider<FacebookConfig, Account> {
 
     const granted_scopes = body?.data?.scopes;
 
-    if (
-      granted_scopes &&
-      !scopes.every((required) => granted_scopes?.includes(required))
-    ) {
+    if (!granted_scopes) {
+      return {
+        data: null,
+        error: {
+          message: "Failed to validate access token",
+          hint: "The token debug endpoint did not return any scopes.",
+        },
+      };
+    }
+
+    if (!scopes.every((required) => granted_scopes.includes(required))) {
       return {
         data: null,
         error: {
           message: `Invalid scope(s). Missing: ${scopes
-            .filter((required) => !granted_scopes?.includes(required))
+            .filter((required) => !granted_scopes.includes(required))
             .join(", ")}`,
           hint: "The necessary permissions are not set for this connection.",
         },
       };
     }
 
+    // expires_at is unix seconds; 0 means the token never expires
+    const expiresAt = body?.data?.expires_at;
+
     return {
       data: {
         scopes: granted_scopes,
+        ...(expiresAt ? { expires: new Date(expiresAt * 1000) } : {}),
       },
       error: null,
     };
@@ -185,10 +193,32 @@ export class Facebook extends Provider<FacebookConfig, Account> {
         throw new Error(`Failed to exchange Facebook code: ${error}`);
       }
 
-      const { access_token } = await accessTokenResponse.json();
+      const { access_token: shortLivedToken } =
+        await accessTokenResponse.json();
+
+      // The code exchange returns a short-lived (~1-2h) user token. Exchange
+      // it for a ~60-day one: page tokens derived from a long-lived user
+      // token never expire, while ones from a short-lived token die with it.
+      const longLivedResponse = await fetch(`${baseUrl}/oauth/access_token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "fb_exchange_token",
+          client_id: this.config.clientId,
+          client_secret: this.config.clientSecret,
+          fb_exchange_token: shortLivedToken,
+        }),
+      });
+
+      if (!longLivedResponse.ok) {
+        const error = await longLivedResponse.text();
+        throw new Error(`Failed to get long-lived Facebook token: ${error}`);
+      }
+
+      const { access_token } = await longLivedResponse.json();
 
       const pagesResponse = await fetch(
-        `${baseUrl}/me/accounts?fields=id,access_token,name,picture,page_token`,
+        `${baseUrl}/me/accounts?fields=id,access_token,name,picture,username`,
         {
           headers: { Authorization: `Bearer ${access_token}` },
         }
@@ -206,10 +236,12 @@ export class Facebook extends Provider<FacebookConfig, Account> {
           access_token: page.access_token,
           refresh_token: undefined,
           account_id: page.id,
+          // Page tokens from a long-lived user token do not expire, but data
+          // access does (90 days) - surface that as the effective expiry.
           expiry: timestamp(90 * 24 * 60 * 60),
           details: {
             name: page.name,
-            username: page.page_token, // This is actually the username of the page
+            username: page.username ?? null,
             avatar_url: page.picture.data.url,
           },
         })),
@@ -229,21 +261,21 @@ export class Facebook extends Provider<FacebookConfig, Account> {
   }
 
   /**
-   * Refreshes a Facebook access token or refresh token.
+   * Facebook does not issue refresh tokens, so this always errors.
    *
-   * @param _props - The refresh props (not yet implemented)
-   *
-   * @returns The new access token, refresh token, and expiry date
+   * Page tokens returned by `exchange()` are derived from a long-lived user
+   * token and do not expire - reconnect the account if access is revoked or
+   * data access lapses (90 days without use).
    */
   refresh(
     _props: Omit<RefreshAccessTokenProps, "client_id" | "client_secret">
   ): Promise<Response<RefreshAccessTokenResponse | null>> {
     return Promise.resolve({
-      data: {
-        token: "",
-        expires_in: 0,
+      data: null,
+      error: {
+        message: "Facebook does not issue refresh tokens",
+        hint: "Page tokens from exchange() do not expire. Reconnect the account instead.",
       },
-      error: null,
     });
   }
 
@@ -254,7 +286,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  async publish({ post }: Omit<PublishProps<"facebook">, "account">): Promise<
+  async publish({ post }: PublishProps<"facebook">): Promise<
     Response<
       | {
           success: boolean;
@@ -264,8 +296,24 @@ export class Facebook extends Provider<FacebookConfig, Account> {
       | null
     >
   > {
-    if (!this.accounts) {
+    if (this.accounts.length === 0) {
       throw new Error("No account connected");
+    }
+
+    // Convert media to array format for easier processing
+    const mediaArray: MediaItem[] = toMediaArray(post?.media);
+    // fb_type is inferred when not set: a video publishes as a feed video post
+    const fbType = post.fb_type ?? "feed";
+    const videos = mediaArray.filter((media) => media.type === "video");
+
+    const validationError = validateFacebookPost(
+      post,
+      fbType,
+      mediaArray,
+      videos
+    );
+    if (validationError) {
+      return { data: null, error: validationError };
     }
 
     try {
@@ -276,16 +324,14 @@ export class Facebook extends Provider<FacebookConfig, Account> {
       }[] = [];
       const errors: ErrorResponse[] = [];
 
-      // Convert media to array format for easier processing
-      const mediaArray: MediaItem[] = toMediaArray(post?.media);
-
       for (const page of this.accounts) {
         try {
-          const result: PublishResult = await this.handleRegularPost(
+          const result: PublishResult = await this.publishToPage(
             page,
             post,
+            fbType,
             mediaArray,
-            errors
+            videos
           );
 
           if (result) {
@@ -325,19 +371,40 @@ export class Facebook extends Provider<FacebookConfig, Account> {
   }
 
   /**
+   * Routes a post to the right endpoint for its type.
+   */
+  private publishToPage(
+    page: Account,
+    post: PublishProps<"facebook">["post"],
+    fbType: "feed" | "reel",
+    mediaArray: MediaItem[],
+    videos: MediaItem[]
+  ): Promise<PublishResult> {
+    const video = videos[0];
+
+    if (video && fbType === "reel") {
+      return this.publishReel(page, post, video);
+    }
+
+    if (video) {
+      return this.publishVideo(page, post, video);
+    }
+
+    return this.handleRegularPost(page, post, mediaArray);
+  }
+
+  /**
    * Handles publishing a regular post (text-only or with images)
    */
   private async handleRegularPost(
     page: Account,
     post: PublishProps<"facebook">["post"],
-    mediaArray: MediaItem[],
-    errors: ErrorResponse[]
+    mediaArray: MediaItem[]
   ): Promise<PublishResult> {
     const attachedMedia = await this.uploadMedia(
       page,
       mediaArray,
-      Boolean(post.options?.publish_at),
-      errors
+      Boolean(post.options?.publish_at)
     );
 
     const postBody = buildFacebookPostBody(page, post, attachedMedia);
@@ -352,10 +419,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
     });
 
     if (!publishResponse.ok) {
-      const error = await publishResponse.json();
-      throw new Error(
-        `Failed to publish post: ${error?.error?.message ?? "Unknown error"}`
-      );
+      throw await graphError(publishResponse, "Failed to publish post");
     }
 
     const publishResult = await publishResponse.json();
@@ -368,30 +432,182 @@ export class Facebook extends Provider<FacebookConfig, Account> {
   }
 
   /**
+   * Publishes a single video as a feed video post.
+   */
+  private async publishVideo(
+    page: Account,
+    post: PublishProps<"facebook">["post"],
+    video: MediaItem
+  ): Promise<PublishResult> {
+    const isScheduled = Boolean(post.options?.publish_at);
+
+    const body = {
+      file_url: video.url,
+      description: post.options?.video?.description ?? post.text ?? "",
+      access_token: page.access_token,
+      published: !isScheduled,
+      ...(post.options?.video?.title
+        ? { title: post.options.video.title }
+        : {}),
+      ...(post.options?.publish_at
+        ? { scheduled_publish_time: toUnixSeconds(post.options.publish_at) }
+        : {}),
+    };
+
+    const response = await fetch(
+      `https://graph.facebook.com/${this.version}/${page.id}/videos`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    );
+
+    if (!response.ok) {
+      throw await graphError(response, "Failed to publish video");
+    }
+
+    const result = await response.json();
+
+    return {
+      success: true,
+      post_id: result.id,
+      account_id: page.id,
+    };
+  }
+
+  /**
+   * Publishes a reel via the three-phase video_reels flow
+   * (start -> upload from hosted URL -> finish).
+   */
+  private async publishReel(
+    page: Account,
+    post: PublishProps<"facebook">["post"],
+    video: MediaItem
+  ): Promise<PublishResult> {
+    const base = `https://graph.facebook.com/${this.version}/${page.id}/video_reels`;
+
+    const startResponse = await fetch(base, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        upload_phase: "start",
+        access_token: page.access_token,
+      }),
+    });
+
+    if (!startResponse.ok) {
+      throw await graphError(startResponse, "Failed to start reel upload");
+    }
+
+    const startResult = await startResponse.json();
+    const videoId: string = startResult.video_id;
+
+    // Facebook pulls the hosted file itself - no bytes pass through us
+    const uploadResponse = await fetch(
+      `https://rupload.facebook.com/video-upload/${this.version}/${videoId}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `OAuth ${page.access_token}`,
+          file_url: video.url,
+        },
+      }
+    );
+
+    if (!uploadResponse.ok) {
+      throw await graphError(uploadResponse, "Failed to upload reel video");
+    }
+
+    const isScheduled = Boolean(post.options?.publish_at);
+    const collaborators = post.options?.reel?.collaborators;
+
+    const finishBody = {
+      upload_phase: "finish",
+      video_id: videoId,
+      video_state: isScheduled ? "SCHEDULED" : "PUBLISHED",
+      description: post.text ?? "",
+      access_token: page.access_token,
+      ...(post.options?.publish_at
+        ? { scheduled_publish_time: toUnixSeconds(post.options.publish_at) }
+        : {}),
+      ...(post.options?.reel?.place_id
+        ? { place_id: post.options.reel.place_id }
+        : {}),
+      ...(collaborators?.length
+        ? { collaborators: JSON.stringify(collaborators) }
+        : {}),
+    };
+
+    const finishResponse = await fetch(base, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(finishBody),
+    });
+
+    if (!finishResponse.ok) {
+      throw await graphError(finishResponse, "Failed to publish reel");
+    }
+
+    if (!isScheduled) {
+      await this.waitForReelProcessing(page, videoId);
+    }
+
+    return {
+      success: true,
+      post_id: videoId,
+      account_id: page.id,
+    };
+  }
+
+  /**
+   * Polls a reel's processing status until it is ready or errors.
+   */
+  private async waitForReelProcessing(
+    page: Account,
+    videoId: string
+  ): Promise<void> {
+    for (let attempt = 0; attempt < REEL_POLL_MAX_ATTEMPTS; attempt++) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, REEL_POLL_INTERVAL_MS)
+      );
+
+      const response = await fetch(
+        `https://graph.facebook.com/${this.version}/${videoId}?fields=status`,
+        { headers: { Authorization: `Bearer ${page.access_token}` } }
+      );
+
+      if (!response.ok) {
+        throw await graphError(response, "Failed to check reel status");
+      }
+
+      const body = await response.json();
+      const videoStatus = body?.status?.video_status;
+
+      if (videoStatus === "error") {
+        throw new Error("Facebook failed to process the reel");
+      }
+
+      if (videoStatus === "ready") {
+        return;
+      }
+    }
+    // Still processing after 5 minutes - Facebook publishes asynchronously,
+    // so treat the timeout as success rather than failing a reel that will
+    // likely go live.
+  }
+
+  /**
    * Uploads images and returns their attachment refs for use in a post body.
    */
   private async uploadMedia(
     page: Account,
     mediaArray: MediaItem[],
-    isScheduled: boolean,
-    errors: ErrorResponse[]
+    isScheduled: boolean
   ): Promise<{ media_fbid: string }[]> {
     const attachedMedia: { media_fbid: string }[] = [];
 
-    if (mediaArray.length === 0) {
-      return attachedMedia;
-    }
-
     for (const media of mediaArray) {
-      if (media.type === "video") {
-        errors.push({
-          message:
-            "For multiple videos, please upload them one at a time or use a reel",
-          details: { account_id: page.id },
-        });
-        continue;
-      }
-
       const uploadUrl = new URL(
         `https://graph.facebook.com/${this.version}/${page.id}/photos`
       );
@@ -410,10 +626,7 @@ export class Facebook extends Provider<FacebookConfig, Account> {
       });
 
       if (!uploadResponse.ok) {
-        const error = await uploadResponse.json();
-        throw new Error(
-          `Failed to upload media: ${error?.error?.message ?? "Unknown error"}`
-        );
+        throw await graphError(uploadResponse, "Failed to upload media");
       }
 
       const { id } = await uploadResponse.json();
@@ -450,15 +663,80 @@ function buildFacebookPostBody(
   };
 
   if (post.options?.publish_at) {
-    body.scheduled_publish_time = Math.floor(
-      new Date(post.options.publish_at).getTime() / 1000
-    );
+    body.scheduled_publish_time = toUnixSeconds(post.options.publish_at);
     if (attachedMedia.length > 0) {
       body.unpublished_content_type = "SCHEDULED";
     }
   }
 
   return body;
+}
+
+function validateFacebookPost(
+  post: PublishProps<"facebook">["post"],
+  fbType: "feed" | "reel",
+  mediaArray: MediaItem[],
+  videos: MediaItem[]
+): ErrorResponse | null {
+  if (fbType === "reel" && (videos.length !== 1 || mediaArray.length !== 1)) {
+    return {
+      message: "Facebook reels require exactly one video",
+      hint: 'Pass a single video media item when fb_type is "reel".',
+    };
+  }
+
+  if (fbType === "feed" && videos.length > 0 && mediaArray.length > 1) {
+    return {
+      message: "Facebook feed posts support one video with no other media",
+      hint: "Publish the video on its own, or images without a video.",
+    };
+  }
+
+  if (post.options?.publish_at) {
+    const delta = new Date(post.options.publish_at).getTime() - Date.now();
+    if (delta < SCHEDULE_MIN_MS || delta > SCHEDULE_MAX_MS) {
+      return {
+        message: "publish_at must be between 10 minutes and 30 days from now",
+        hint: "Facebook rejects scheduled_publish_time outside this window.",
+      };
+    }
+  }
+
+  return null;
+}
+
+function toUnixSeconds(date: Date): number {
+  return Math.floor(new Date(date).getTime() / 1000);
+}
+
+/**
+ * Builds an Error from a Graph API error response, keeping the error
+ * code/subcode and user message so callers can tell failures apart.
+ */
+async function graphError(
+  response: globalThis.Response,
+  context: string
+): Promise<Error> {
+  let details: {
+    message?: string;
+    code?: number;
+    error_subcode?: number;
+    error_user_msg?: string;
+  } = {};
+
+  try {
+    details = (await response.json())?.error ?? {};
+  } catch {
+    // Non-JSON error body - fall through to the generic message
+  }
+
+  const code = details.code
+    ? ` (code ${details.code}${details.error_subcode ? `/${details.error_subcode}` : ""})`
+    : "";
+
+  return new Error(
+    `${context}: ${details.error_user_msg ?? details.message ?? "Unknown error"}${code}`
+  );
 }
 
 export default Facebook;

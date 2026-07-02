@@ -22,6 +22,7 @@ import type {
 } from "@/types/token";
 
 // Security
+import { toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
 
 interface TikTokProfileData {
@@ -45,12 +46,24 @@ interface TikTokCreatorInfo {
   error?: { code?: string };
 }
 
-interface TikTokPostInfo {
+interface TikTokPostInfoBase {
+  brand_content_toggle: boolean;
+  brand_organic_toggle: boolean;
   disable_comment: boolean;
+  privacy_level: string;
+}
+
+interface TikTokVideoPostInfo extends TikTokPostInfoBase {
   disable_duet: boolean;
   disable_stitch: boolean;
-  privacy_level: string;
+  is_aigc?: boolean;
   title: string;
+  video_cover_timestamp_ms?: number;
+}
+
+interface TikTokPhotoPostInfo extends TikTokPostInfoBase {
+  auto_add_music?: boolean;
+  description: string;
 }
 
 const PRIVACY_MAP = {
@@ -61,18 +74,7 @@ const PRIVACY_MAP = {
 
 const STATUS_POLL_MAX_ATTEMPTS = 30;
 const STATUS_POLL_INTERVAL_MS = 10_000;
-
-function toMediaArray(
-  media: StandardMediaOptions | StandardMediaOptions[] | undefined
-): StandardMediaOptions[] {
-  if (Array.isArray(media)) {
-    return media;
-  }
-  if (media) {
-    return [media];
-  }
-  return [];
-}
+const TERMINAL_PUBLISH_STATUSES = new Set(["PUBLISH_COMPLETE", "FAILED"]);
 
 export class TikTok extends Provider<TikTokConfig, Account> {
   constructor({
@@ -129,18 +131,53 @@ export class TikTok extends Provider<TikTokConfig, Account> {
    *
    * @returns The granted scopes and the expiry date of the access token.
    */
-  validate({
+  async validate({
     access_token,
     scopes,
   }: Omit<ValidateProps, "client_id" | "client_secret">): Promise<
     Response<ValidateResponse | null>
   > {
-    // TODO: Implement this
+    try {
+      const response = await fetch(
+        "https://open.tiktokapis.com/v2/user/info/?fields=open_id",
+        {
+          headers: { Authorization: `Bearer ${access_token}` },
+        }
+      );
 
-    return super.validate({
-      access_token,
-      scopes,
-    });
+      const result = await response.json();
+
+      if (!response.ok || (result.error && result.error.code !== "ok")) {
+        return {
+          data: null,
+          error: {
+            message: "TikTok access token is invalid or expired",
+            details: result.error ?? null,
+          },
+        };
+      }
+
+      // TikTok has no scope introspection endpoint, so a token liveness
+      // check is the strongest validation available. Scopes are echoed back
+      // from the request.
+      return {
+        data: {
+          scopes: scopes ?? this.config.scopes ?? [],
+          expires: undefined,
+        },
+        error: null,
+      };
+    } catch (error) {
+      return {
+        data: null,
+        error: {
+          message:
+            error instanceof Error
+              ? error.message
+              : "Failed to validate TikTok access token",
+        },
+      };
+    }
   }
 
   /**
@@ -158,11 +195,11 @@ export class TikTok extends Provider<TikTokConfig, Account> {
     ExchangeProps,
     "client_id" | "client_secret" | "redirect_uri"
   >): Promise<Response<ExchangeResponse | null>> {
-    if (!csrf_token) {
-      throw new Error("CSRF token is required for TikTok authorisation.");
-    }
-
     try {
+      if (!csrf_token) {
+        throw new Error("CSRF token is required for TikTok authorisation.");
+      }
+
       if (!this.config.redirectUri) {
         throw new Error("Redirect URI is required");
       }
@@ -188,6 +225,13 @@ export class TikTok extends Provider<TikTokConfig, Account> {
       }
 
       const data = await accessTokenResponse.json();
+
+      // TikTok returns OAuth errors with HTTP 200 and an error body
+      if (data.error) {
+        throw new Error(
+          `Failed to exchange TikTok code: ${data.error_description ?? data.error}`
+        );
+      }
 
       const {
         access_token,
@@ -258,22 +302,21 @@ export class TikTok extends Provider<TikTokConfig, Account> {
   }: Omit<RefreshAccessTokenProps, "client_id" | "client_secret"> & {
     option?: "refresh_token";
   }): Promise<Response<RefreshAccessTokenResponse | null>> {
-    const url = new URL("https://open.tiktokapis.com/v2/oauth/token/");
-    url.searchParams.set("grant_type", "refresh_token");
-    url.searchParams.set("refresh_token", token);
-
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        client_key: this.config.clientId,
-        client_secret: this.config.clientSecret,
-        grant_type: option,
-        refresh_token: token,
-      }),
-    });
+    const response = await fetch(
+      "https://open.tiktokapis.com/v2/oauth/token/",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          client_key: this.config.clientId,
+          client_secret: this.config.clientSecret,
+          grant_type: option,
+          refresh_token: token,
+        }),
+      }
+    );
 
     if (!response.ok) {
       return {
@@ -286,10 +329,24 @@ export class TikTok extends Provider<TikTokConfig, Account> {
 
     const data = await response.json();
 
+    // TikTok returns OAuth errors with HTTP 200 and an error body
+    if (data.error) {
+      return {
+        data: null,
+        error: {
+          message: `Failed to refresh TikTok access token: ${
+            data.error_description ?? data.error
+          }`,
+        },
+      };
+    }
+
     return {
       data: {
         token: data.access_token,
         expires_in: data.expires_in,
+        // TikTok rotates refresh tokens - callers must store this
+        refresh_token: data.refresh_token,
       },
       error: null,
     };
@@ -302,7 +359,7 @@ export class TikTok extends Provider<TikTokConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  async publish({ post }: Omit<PublishProps<"tiktok">, "account">): Promise<
+  async publish({ post }: PublishProps<"tiktok">): Promise<
     Response<
       | {
           success: boolean;
@@ -312,11 +369,9 @@ export class TikTok extends Provider<TikTokConfig, Account> {
       | null
     >
   > {
-    if (!this.accounts) {
+    if (this.accounts.length === 0) {
       throw new Error("No account connected");
     }
-
-    console.warn("Publishing to TikTok is not yet stable. Use at own risk.");
 
     try {
       const mediaArray = toMediaArray(post?.media);
@@ -330,6 +385,15 @@ export class TikTok extends Provider<TikTokConfig, Account> {
       const mixedTypeError = checkMixedMediaTypes(mediaArray);
       if (mixedTypeError) {
         return { data: null, error: mixedTypeError };
+      }
+
+      if (post.tk_type && post.tk_type !== mediaArray[0]?.type) {
+        return {
+          data: null,
+          error: {
+            message: `tk_type is "${post.tk_type}" but the media is of type "${mediaArray[0]?.type ?? "none"}"`,
+          },
+        };
       }
 
       for (const account of this.accounts) {
@@ -408,22 +472,33 @@ export class TikTok extends Provider<TikTokConfig, Account> {
       return makeAccountError(privacyError, account.id);
     }
 
-    const postInfo = buildPostInfo(post, creatorInfo, privacyLevel);
-
-    const publishId = await this.initPublish(account, mediaArray, postInfo);
+    const publishId = await this.initPublish(
+      account,
+      mediaArray,
+      post,
+      creatorInfo,
+      privacyLevel
+    );
 
     if (!publishId) {
       return makeAccountError("Failed to create post", account.id);
     }
 
-    const status = await this.pollStatus(account, publishId);
+    const { status, failReason, postId } = await this.pollStatus(
+      account,
+      publishId
+    );
 
-    if (status !== "SUCCESS") {
+    if (status !== "PUBLISH_COMPLETE") {
       return {
         data: null,
         error: {
           message: "Failed to publish post",
-          details: { account_id: account.id, status },
+          details: {
+            account_id: account.id,
+            status,
+            ...(failReason ? { fail_reason: failReason } : {}),
+          },
         },
       };
     }
@@ -431,7 +506,7 @@ export class TikTok extends Provider<TikTokConfig, Account> {
     return {
       data: {
         success: true,
-        post_id: publishId,
+        post_id: postId ?? publishId,
         account_id: account.id,
       },
       error: null,
@@ -468,16 +543,26 @@ export class TikTok extends Provider<TikTokConfig, Account> {
   private async initPublish(
     account: Account,
     mediaArray: StandardMediaOptions[],
-    postInfo: TikTokPostInfo
+    post: PublishProps<"tiktok">["post"],
+    creatorInfo: TikTokCreatorInfo,
+    privacyLevel: string
   ): Promise<string | undefined> {
     const mediaType = mediaArray[0]?.type;
 
     if (mediaType === "image") {
-      return await this.initPhotoPost(account, mediaArray, postInfo);
+      return await this.initPhotoPost(
+        account,
+        mediaArray,
+        buildPhotoPostInfo(post, creatorInfo, privacyLevel)
+      );
     }
 
     if (mediaType === "video") {
-      return await this.initVideoPost(account, mediaArray[0], postInfo);
+      return await this.initVideoPost(
+        account,
+        mediaArray[0],
+        buildVideoPostInfo(post, creatorInfo, privacyLevel)
+      );
     }
 
     return;
@@ -486,7 +571,7 @@ export class TikTok extends Provider<TikTokConfig, Account> {
   private async initPhotoPost(
     account: Account,
     mediaArray: StandardMediaOptions[],
-    postInfo: TikTokPostInfo
+    postInfo: TikTokPhotoPostInfo
   ): Promise<string | undefined> {
     const response = await fetch(
       "https://open.tiktokapis.com/v2/post/publish/content/init/",
@@ -522,7 +607,7 @@ export class TikTok extends Provider<TikTokConfig, Account> {
   private async initVideoPost(
     account: Account,
     media: StandardMediaOptions,
-    postInfo: TikTokPostInfo
+    postInfo: TikTokVideoPostInfo
   ): Promise<string | undefined> {
     const response = await fetch(
       "https://open.tiktokapis.com/v2/post/publish/video/init/",
@@ -551,17 +636,23 @@ export class TikTok extends Provider<TikTokConfig, Account> {
   }
 
   /**
-   * Polls the publish status until it reaches a terminal state or the
-   * maximum number of attempts is exceeded.
+   * Polls the publish status until it reaches a terminal state
+   * (PUBLISH_COMPLETE or FAILED) or the maximum number of attempts
+   * is exceeded.
    */
   private async pollStatus(
     account: Account,
     publishId: string
-  ): Promise<string> {
-    let status = "PROCESSING";
+  ): Promise<{ status: string; failReason?: string; postId?: string }> {
+    let status = "PROCESSING_DOWNLOAD";
+    let failReason: string | undefined;
+    let postId: string | undefined;
     let attempts = 0;
 
-    while (status === "PROCESSING" && attempts < STATUS_POLL_MAX_ATTEMPTS) {
+    while (
+      !TERMINAL_PUBLISH_STATUSES.has(status) &&
+      attempts < STATUS_POLL_MAX_ATTEMPTS
+    ) {
       await new Promise((resolve) =>
         setTimeout(resolve, STATUS_POLL_INTERVAL_MS)
       );
@@ -584,10 +675,16 @@ export class TikTok extends Provider<TikTokConfig, Account> {
       }
 
       const statusResult = await statusResponse.json();
-      status = statusResult.data.status;
+      status = statusResult.data?.status ?? status;
+      failReason = statusResult.data?.fail_reason || undefined;
+      // TikTok's (misspelt) field for the public post id, present once the
+      // post has passed moderation
+      postId =
+        statusResult.data?.publicaly_available_post_id?.[0]?.toString() ??
+        postId;
     }
 
-    return status;
+    return { status, failReason, postId };
   }
 }
 
@@ -646,23 +743,57 @@ function validatePrivacy(
   return null;
 }
 
-function buildPostInfo(
+function buildBasePostInfo(
   post: PublishProps<"tiktok">["post"],
   creatorInfo: TikTokCreatorInfo,
   privacyLevel: string
-): TikTokPostInfo {
+): TikTokPostInfoBase {
+  const promotion = post.options?.promotion;
+
   return {
-    title: post.text ?? "",
     privacy_level: privacyLevel,
     disable_comment:
       post.options?.safety?.allow_comments === false ||
       creatorInfo.data.comment_disabled,
+    brand_content_toggle: promotion?.is_branded_content ?? false,
+    brand_organic_toggle: promotion?.is_your_brand_content ?? false,
+  };
+}
+
+function buildVideoPostInfo(
+  post: PublishProps<"tiktok">["post"],
+  creatorInfo: TikTokCreatorInfo,
+  privacyLevel: string
+): TikTokVideoPostInfo {
+  return {
+    ...buildBasePostInfo(post, creatorInfo, privacyLevel),
+    title: post.text ?? "",
     disable_duet:
       post.options?.safety?.allow_duet === false ||
       creatorInfo.data.duet_disabled,
     disable_stitch:
       post.options?.safety?.allow_stitch === false ||
       creatorInfo.data.stitch_disabled,
+    ...(post.options?.is_aigc ? { is_aigc: true } : {}),
+    ...(post.options?.video_cover_timestamp_ms === undefined
+      ? {}
+      : { video_cover_timestamp_ms: post.options.video_cover_timestamp_ms }),
+  };
+}
+
+function buildPhotoPostInfo(
+  post: PublishProps<"tiktok">["post"],
+  creatorInfo: TikTokCreatorInfo,
+  privacyLevel: string
+): TikTokPhotoPostInfo {
+  return {
+    ...buildBasePostInfo(post, creatorInfo, privacyLevel),
+    // Photo captions go in `description` (max 4000 runes); `title` is a
+    // separate 90-rune field we leave unset.
+    description: post.text ?? "",
+    ...(post.options?.auto_add_music === undefined
+      ? {}
+      : { auto_add_music: post.options.auto_add_music }),
   };
 }
 

@@ -22,19 +22,8 @@ import type {
 } from "@/types/token";
 
 // Security
+import { toMediaArray } from "@/utils/media";
 import { timestamp } from "@/utils/timestamp";
-
-function toMediaArray(
-  media: StandardMediaOptions | StandardMediaOptions[] | undefined
-): StandardMediaOptions[] {
-  if (Array.isArray(media)) {
-    return media;
-  }
-  if (media) {
-    return [media];
-  }
-  return [];
-}
 
 interface PublishContainerSuccess {
   account_id: string;
@@ -113,15 +102,22 @@ export class Instagram extends Provider<InstagramConfig, Account> {
 
     const granted_scopes = body?.data?.scopes;
 
-    if (
-      granted_scopes &&
-      !scopes.every((required) => granted_scopes?.includes(required))
-    ) {
+    if (!granted_scopes) {
+      return {
+        data: null,
+        error: {
+          message: "Failed to validate access token",
+          hint: "The token debug endpoint did not return any scopes.",
+        },
+      };
+    }
+
+    if (!scopes.every((required) => granted_scopes.includes(required))) {
       return {
         data: null,
         error: {
           message: `Invalid scope(s). Missing: ${scopes
-            .filter((required) => !granted_scopes?.includes(required))
+            .filter((required) => !granted_scopes.includes(required))
             .join(", ")}`,
           hint: "The necessary permissions are not set for this connection.",
         },
@@ -259,23 +255,27 @@ export class Instagram extends Provider<InstagramConfig, Account> {
   }: Omit<RefreshAccessTokenProps, "client_id" | "client_secret">): Promise<
     Response<RefreshAccessTokenResponse | null>
   > {
-    const url = new URL("https://api.instagram.com/refresh_access_token");
+    const url = new URL("https://graph.instagram.com/refresh_access_token");
     url.searchParams.set("grant_type", "ig_refresh_token");
     url.searchParams.set("access_token", token);
 
-    await fetch(url, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-    });
+    const response = await fetch(url);
 
-    // TODO: Implement this
+    if (!response.ok) {
+      return {
+        data: null,
+        error: {
+          message: "Failed to refresh Instagram access token",
+        },
+      };
+    }
+
+    const data = await response.json();
 
     return {
       data: {
-        token: "",
-        expires_in: 0,
+        token: data.access_token,
+        expires_in: data.expires_in,
       },
       error: null,
     };
@@ -288,7 +288,7 @@ export class Instagram extends Provider<InstagramConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  async publish({ post }: Omit<PublishProps<"instagram">, "account">): Promise<
+  async publish({ post }: PublishProps<"instagram">): Promise<
     Response<
       | {
           success: boolean;
@@ -298,7 +298,7 @@ export class Instagram extends Provider<InstagramConfig, Account> {
       | null
     >
   > {
-    if (!this.accounts) {
+    if (this.accounts.length === 0) {
       throw new Error("No account connected");
     }
 
@@ -530,7 +530,7 @@ export class Instagram extends Provider<InstagramConfig, Account> {
       };
     }
 
-    const mediaArray = Array.isArray(post.media) ? post.media : [post.media];
+    const mediaArray = toMediaArray(post.media);
 
     if (mediaArray.length > 10) {
       return {

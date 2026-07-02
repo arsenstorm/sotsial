@@ -58,6 +58,8 @@ export class Google extends Provider<GoogleConfig, Account> {
       base: "https://accounts.google.com/o/oauth2/v2/auth",
       scopes,
       delimiter: " ",
+      // Google only issues a refresh_token with offline access + re-consent
+      params: { access_type: "offline", prompt: "consent" },
     });
   }
 
@@ -69,18 +71,63 @@ export class Google extends Provider<GoogleConfig, Account> {
    *
    * @returns The granted scopes and the expiry date of the access token.
    */
-  validate({
+  async validate({
     access_token,
     scopes,
   }: Omit<ValidateProps, "client_id" | "client_secret">): Promise<
     Response<ValidateResponse | null>
   > {
-    // TODO: Implement this
+    try {
+      const url = new URL("https://www.googleapis.com/oauth2/v3/tokeninfo");
+      url.searchParams.set("access_token", access_token);
 
-    return super.validate({
-      access_token,
-      scopes,
-    });
+      const response = await fetch(url);
+      const body = await response.json();
+
+      if (!response.ok || body.error) {
+        return {
+          data: null,
+          error: {
+            message: "Google access token is invalid or expired",
+            details: body.error_description ?? body.error ?? null,
+          },
+        };
+      }
+
+      const granted_scopes: string[] = body.scope?.split(" ") ?? [];
+
+      if (!scopes.every((required) => granted_scopes.includes(required))) {
+        return {
+          data: null,
+          error: {
+            message: `Invalid scope(s). Missing: ${scopes
+              .filter((required) => !granted_scopes.includes(required))
+              .join(", ")}`,
+            hint: "The necessary permissions are not set for this connection.",
+          },
+        };
+      }
+
+      return {
+        data: {
+          scopes: granted_scopes,
+          ...(body.expires_in
+            ? { expires: new Date(Date.now() + body.expires_in * 1000) }
+            : {}),
+        },
+        error: null,
+      };
+    } catch (error) {
+      return {
+        data: null,
+        error: {
+          message:
+            error instanceof Error
+              ? error.message
+              : "Failed to validate Google access token",
+        },
+      };
+    }
   }
 
   /**
@@ -187,26 +234,48 @@ export class Google extends Provider<GoogleConfig, Account> {
   }
 
   /**
-   * Refreshes a Google access token.
+   * Refreshes a Google access token using the stored refresh token.
    *
-   * @param _props - The refresh props (not yet implemented)
+   * @param token - The refresh token
    *
-   * @returns The new access token, refresh token, and expiry date
+   * @returns The new access token and expiry
    */
-  refresh(
-    _props: Omit<RefreshAccessTokenProps, "client_id" | "client_secret"> & {
-      option?: "refresh_token";
-    }
-  ): Promise<Response<RefreshAccessTokenResponse | null>> {
-    // TODO: Implement this
+  async refresh({
+    token,
+  }: Omit<RefreshAccessTokenProps, "client_id" | "client_secret"> & {
+    option?: "refresh_token";
+  }): Promise<Response<RefreshAccessTokenResponse | null>> {
+    const response = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: this.config.clientId,
+        client_secret: this.config.clientSecret,
+        grant_type: "refresh_token",
+        refresh_token: token,
+      }),
+    });
 
-    return Promise.resolve({
+    const data = await response.json();
+
+    if (!response.ok) {
+      return {
+        data: null,
+        error: {
+          message: `Failed to refresh Google access token: ${
+            data.error_description ?? data.error ?? "Unknown error"
+          }`,
+        },
+      };
+    }
+
+    return {
       data: {
-        token: "",
-        expires_in: 0,
+        token: data.access_token,
+        expires_in: data.expires_in,
       },
       error: null,
-    });
+    };
   }
 
   /**
@@ -216,7 +285,7 @@ export class Google extends Provider<GoogleConfig, Account> {
    *
    * @returns The response from the publish request
    */
-  publish(_props: Omit<PublishProps<"google">, "account">): Promise<
+  publish(_props: PublishProps<"google" | "youtube">): Promise<
     Response<
       | {
           success: boolean;

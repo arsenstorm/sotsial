@@ -1,17 +1,36 @@
 {
   "name": "sotsial",
   "version": "0.3.4",
+  "description": "Social media cross-posting for developers - one API for OAuth and publishing across Facebook, Instagram, Threads, TikTok, Twitter (X), LinkedIn, and YouTube.",
+  "keywords": [
+    "social-media",
+    "cross-posting",
+    "oauth",
+    "facebook",
+    "instagram",
+    "threads",
+    "tiktok",
+    "twitter",
+    "linkedin",
+    "youtube"
+  ],
   "license": "MIT",
+  "homepage": "https://sotsial.com",
+  "bugs": {
+    "url": "https://github.com/arsenstorm/sotsial/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arsenstorm/sotsial.git",
+    "directory": "packages/sotsial"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
   "main": "./dist/index.js",
-  "devDependencies": {
-    "@types/bun": "latest",
-    "@types/jsonwebtoken": "^9.0.9",
-    "tsc-alias": "^1.8.8",
-    "typescript": "^5.0.0"
-  },
-  "peerDependencies": {
-    "typescript": "^5.0.0"
-  },
+  "types": "./dist/index.d.ts",
+  "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -25,7 +44,9 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "README.md"
   ],
   "scripts": {
     "test": "bun test",
@@ -33,11 +54,14 @@
     "prepublishOnly": "bun bundle",
     "pkg-version": "node -p \"require('./package.json').version\""
   },
-  "type": "module",
-  "types": "./dist/index.d.ts",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/arsenstorm/sotsial.git"
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/jsonwebtoken": "^9.0.9",
+    "tsc-alias": "^1.8.8",
+    "typescript": "^5.0.0"
+  },
+  "peerDependencies": {
+    "typescript": "^5.0.0"
   },
   "dependencies": {
     "jsonwebtoken": "^9.0.2"

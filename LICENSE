@@ -1,0 +1,11 @@
+Sotsial is dual-licensed:
+
+- Everything under packages/ is licensed under the MIT License.
+  See packages/LICENSE for the full text.
+
+- Everything under apps/ is licensed under the GNU Affero General Public
+  License v3.0 unless otherwise specified. See apps/LICENSE for the full text.
+
+The published npm package `sotsial` (packages/sotsial) is MIT licensed.
+
+Copyright (c) 2025-2026 Arsen Shkrumelyak
